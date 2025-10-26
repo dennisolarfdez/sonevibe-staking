@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SoneVibe Staking dApp</title>
+    <script src="https://cdn.jsdelivr.net/npm/web3@latest/dist/web3.min.js"></script>
+    <style>
+        body { font-family: Arial; text-align: center; background-color: #f4f4f4; }
+        button { margin: 10px; padding: 10px 20px; background-color: #4CAF50; color: white; border: none; border-radius: 5px; cursor: pointer; }
+        input { padding: 10px; margin: 5px; width: 200px; }
+        .balance { font-weight: bold; color: #333; }
+    </style>
+</head>
+<body>
+    <h1>SoneVibe Staking dApp</h1>
+    <p>Stake $VIBE to earn ASTR with 0.1% burn on claims</p>
+
+    <button onclick="connectWallet()">Connect Wallet</button>
+    <p id="account"></p>
+
+    <p class="balance">VIBE Balance: <span id="vibeBalance">0</span></p>
+    <p class="balance">ASTR Balance: <span id="astrBalance">0</span></p>
+    <p class="balance">Staked VIBE: <span id="stakedBalance">0</span></p>
+    <p class="balance">Pending Rewards: <span id="earned">0</span></p>
+
+    <h3>Stake VIBE</h3>
+    <input type="number" id="stakeAmount" placeholder="Amount to Stake">
+    <button onclick="stakeVibe()">Stake VIBE</button>
+
+    <h3>Withdraw VIBE</h3>
+    <input type="number" id="withdrawAmount" placeholder="Amount to Withdraw">
+    <label><input type="checkbox" id="payFee"> Pay Early Fee? (1% with 0.25% burn)</label>
+    <button onclick="withdrawVibe()">Withdraw</button>
+
+    <h3>Claim Rewards</h3>
+    <button onclick="claimRewards()">Claim ASTR Rewards</button>
+
+    <h3>Exit Staking</h3>
+    <button onclick="exitStaking()">Exit (Full Withdraw + Claim)</button>
+
+    <script>
+        const web3 = new Web3(window.ethereum);
+        const stakingAddress = '0x9BBE2548D15e23D14f3E1a87BefA6Adc27BF2B98'; // Your staking contract
+        const vibeAddress = '0xbeE14ad0949eBB63b90E04b8fD0a78AF2F0f3354'; // $VIBE
+        const astrAddress = '0x2CAE934a1e84F693fbb78CA5ED3B0A6893259441'; // ASTR
+        const stakingABI = [ // Simplified ABI (copy from Remix Compiler > ABI)
+            {"inputs":[{"internalType":"address","name":"_owner","type":"address"}],"stateMutability":"nonpayable","type":"constructor"},
+            {"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"user","type":"address"},{"indexed":false,"internalType":"uint256","name":"amount","type":"uint256"}],"name":"Staked","type":"event"},
+            {"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"user","type":"address"},{"indexed":false,"internalType":"uint256","name":"amount","type":"uint256"},{"indexed":false,"internalType":"bool","name":"paidFee","type":"bool"},{"indexed":false,"internalType":"uint256","name":"totalFee","type":"uint256"},{"indexed":false,"internalType":"uint256","name":"burnAmount","type":"uint256"},{"indexed":false,"internalType":"uint256","name":"ownerFee","type":"uint256"}],"name":"Withdrawn","type":"event"},
+            {"anonymous":false,"inputs":[{"indexed":true,"internalType":"address","name":"user","type":"address"},{"indexed":false,"internalType":"uint256","name":"reward","type":"uint256"},{"indexed":false,"internalType":"uint256","name":"burnAmount","type":"uint256"}],"name":"RewardPaid","type":"event"},
+            {"inputs":[{"internalType":"uint256","name":"_amount","type":"uint256"}],"name":"stake","outputs":[],"stateMutability":"nonpayable","type":"function"},
+            {"inputs":[{"internalType":"uint256","name":"_amount","type":"uint256"},{"internalType":"bool","name":"_payFee","type":"bool"}],"name":"withdraw","outputs":[],"stateMutability":"nonpayable","type":"function"},
+            {"inputs":[],"name":"getReward","outputs":[],"stateMutability":"nonpayable","type":"function"},
+            {"inputs":[],"name":"exit","outputs":[],"stateMutability":"nonpayable","type":"function"},
+            {"inputs":[{"internalType":"address","name":"_account","type":"address"}],"name":"earned","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},
+            {"inputs":[{"internalType":"address","name":"","type":"address"}],"name":"balances","outputs":[{"internalType":"uint256","name":"","type":"uint256"}],"stateMutability":"view","type":"function"},
+            {"inputs":[],"name":"rewardsToken","outputs":[{"internalType":"address","name":"","type":"address"}],"stateMutability":"view","type":"function"}
+        ];
+
+        const ERC20ABI = [ // ABI for balanceOf
+            {
+                "constant": true,
+                "inputs": [{"name": "_owner","type":"address"}],
+                "name": "balanceOf",
+                "outputs": [{"name":"balance","type":"uint256"}],
+                "type": "function"
+            }
+        ];
+
+        let account = '';
+
+        async function connectWallet() {
+            if (window.ethereum) {
+                try {
+                    const accounts = await ethereum.request({ method: 'eth_requestAccounts' });
+                    account = accounts[0];
+                    document.getElementById('account').innerText = `Connected: ${account.substring(0, 6)}...${account.substring(account.length - 4)}`;
+                    getBalances();
+                } catch (error) {
+                    console.error(error);
+                }
+            } else {
+                alert('MetaMask not detected!');
+            }
+        }
+
+        async function getBalances() {
+            if (!account) return;
+
+            const vibe = new web3.eth.Contract(ERC20ABI, vibeAddress);
+            const astr = new web3.eth.Contract(ERC20ABI, astrAddress);
+            const staking = new web3.eth.Contract(stakingABI, stakingAddress);
+
+            const vibeBal = await vibe.methods.balanceOf(account).call();
+            document.getElementById('vibeBalance').innerText = web3.utils.fromWei(vibeBal, 'ether');
+
+            const astrBal = await astr.methods.balanceOf(account).call();
+            document.getElementById('astrBalance').innerText = web3.utils.fromWei(astrBal, 'ether');
+
+            const stakedBal = await staking.methods.balances(account).call();
+            document.getElementById('stakedBalance').innerText = web3.utils.fromWei(stakedBal, 'ether');
+
+            const earned = await staking.methods.earned(account).call();
+            document.getElementById('earned').innerText = web3.utils.fromWei(earned, 'ether');
+        }
+
+        async function stakeVibe() {
+            if (!account) return alert('Connect wallet!');
+            const amount = document.getElementById('stakeAmount').value;
+            if (!amount) return alert('Enter amount!');
+            const staking = new web3.eth.Contract(stakingABI, stakingAddress);
+            const wei = web3.utils.toWei(amount, 'ether');
+            await staking.methods.stake(wei).send({ from: account });
+            getBalances();
+        }
+
+        async function claimRewards() {
+            if (!account) return alert('Connect wallet!');
+            const staking = new web3.eth.Contract(stakingABI, stakingAddress);
+            await staking.methods.getReward().send({ from: account });
+            getBalances();
+        }
+
+        async function withdrawVibe() {
+            if (!account) return alert('Connect wallet!');
+            const amount = document.getElementById('withdrawAmount').value;
+            if (!amount) return alert('Enter amount!');
+            const payFee = document.getElementById('payFee').checked;
+            const staking = new web3.eth.Contract(stakingABI, stakingAddress);
+            const wei = web3.utils.toWei(amount, 'ether');
+            await staking.methods.withdraw(wei, payFee).send({ from: account });
+            getBalances();
+        }
+
+        async function exitStaking() {
+            if (!account) return alert('Connect wallet!');
+            const staking = new web3.eth.Contract(stakingABI, stakingAddress);
+            await staking.methods.exit().send({ from: account });
+            getBalances();
+        }
+    </script>
+</body>
+</html>
